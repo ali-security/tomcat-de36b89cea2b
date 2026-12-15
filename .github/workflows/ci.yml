@@ -1,0 +1,174 @@
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+# Seal Security: the 10.1.16 source tree ships no GitHub Actions workflow, so
+# this one is authored for the sealed rebuild. It follows the project's own
+# Ant build (BUILDING.txt): `ant embed-jars` for the embedded jars and
+# `ant test-nio test-nio2 test-status` for the JUnit suite.
+name: Seal build and test
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Optional comma-separated test classes (TestFoo or org/apache/x/TestFoo.java); empty runs the full suite'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  LC_ALL: en_US.UTF-8
+
+jobs:
+  # Builds the shipped tomcat-embed-core jar on JDK 21, the release JDK
+  # (build.properties.release: release-java-version=21.0.1+12-LTS).
+  Release_Jar:
+    name: Release jar (JDK 21)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - name: Git Checkout
+      uses: actions/checkout@v4
+    - name: Set up Java
+      uses: actions/setup-java@v4
+      with:
+        java-version: '21'
+        distribution: temurin
+        cache: ''
+    - name: Cache Tomcat build dependencies
+      uses: actions/cache@v4
+      with:
+        path: ~/tomcat-build-libs
+        key: tomcat-build-libs-${{ runner.os }}-${{ hashFiles('build.properties.default') }}
+    - name: Build embedded jars
+      run: |
+        java -version
+        ant -version
+        ant -noinput embed-jars
+        mkdir -p seal-dist
+        cp output/embed/tomcat-embed-core.jar seal-dist/tomcat-embed-core-10.1.16.jar
+        unzip -l seal-dist/tomcat-embed-core-10.1.16.jar | tail -n 1
+        md5sum seal-dist/tomcat-embed-core-10.1.16.jar
+    - name: Upload jar
+      uses: actions/upload-artifact@v4
+      with:
+        name: tomcat-embed-core-jar
+        path: seal-dist/tomcat-embed-core-10.1.16.jar
+        if-no-files-found: error
+        retention-days: 7
+
+  # Full JUnit suite for every package shipped in tomcat-embed-core, on both
+  # the NIO and NIO2 connectors, with tomcat-native 2.0.6 (the version
+  # build.properties.default pins) built against the runner's OpenSSL 3.0 so
+  # the JNI OpenSSL test variants run instead of skipping.
+  Full_Tests:
+    name: Full suite JDK21 NIO+NIO2 (${{ matrix.leg }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: catalina
+            tests: 'org/apache/catalina/**/Test*.java'
+          - leg: coyote
+            tests: 'org/apache/coyote/**/Test*.java'
+          - leg: tomcat
+            tests: 'org/apache/tomcat/**/Test*.java'
+          - leg: servlet-juli-naming
+            tests: 'jakarta/**/Test*.java,org/apache/juli/**/Test*.java,org/apache/naming/**/Test*.java'
+          - leg: performance
+            tests: 'jakarta/**/Test*Performance.java,org/apache/catalina/**/Test*Performance.java,org/apache/coyote/**/Test*Performance.java,org/apache/tomcat/**/Test*Performance.java,org/apache/juli/**/Test*Performance.java,org/apache/naming/**/Test*Performance.java'
+    steps:
+    - name: Git Checkout
+      uses: actions/checkout@v4
+    - name: Set up Java
+      uses: actions/setup-java@v4
+      with:
+        java-version: '21'
+        distribution: temurin
+        cache: ''
+    - name: Cache Tomcat build dependencies
+      uses: actions/cache@v4
+      with:
+        path: ~/tomcat-build-libs
+        key: tomcat-build-libs-${{ runner.os }}-${{ hashFiles('build.properties.default') }}
+    - name: Build tomcat-native 2.0.6
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libapr1-dev libssl-dev
+        v=2.0.6
+        cd "$RUNNER_TEMP"
+        curl -fsSL -o tcnative.tar.gz "https://archive.apache.org/dist/tomcat/tomcat-connectors/native/$v/source/tomcat-native-$v-src.tar.gz"
+        echo "d714fb96f880d0d565c58d25bb803fa9a144a6d87e825ad8d00aeac833b40a5512f888b94b3109853f8ee28b176b24fde95fb2d2a70ce65181a51ca7fc60cdab  tcnative.tar.gz" | sha512sum -c -
+        tar xzf tcnative.tar.gz
+        cd "tomcat-native-$v-src/native"
+        ./configure --with-apr=/usr/bin/apr-1-config --with-ssl=/usr --with-java-home="$JAVA_HOME" --prefix="$RUNNER_TEMP/tcnative"
+        make -j4
+        make install
+        echo "LD_LIBRARY_PATH=$RUNNER_TEMP/tcnative/lib" >> "$GITHUB_ENV"
+        ls -l "$RUNNER_TEMP/tcnative/lib"
+        openssl version
+    - name: Test
+      run: |
+        filter="${{ inputs.test-filter }}"
+        leg="${{ matrix.leg }}"
+        threads=4
+        perf=true
+        names='${{ matrix.tests }}'
+        if [ -n "$filter" ]; then
+          if [ "$leg" != catalina ]; then
+            echo "test-filter is set: the selected tests run in the catalina leg only"
+            exit 0
+          fi
+          names=""
+          IFS=',' read -ra toks <<< "$filter"
+          for t in "${toks[@]}"; do
+            case "$t" in */*) p="$t" ;; *) p="**/$t" ;; esac
+            case "$p" in *.java) ;; *) p="$p.java" ;; esac
+            names="${names:+$names,}$p"
+          done
+          perf=false
+        elif [ "$leg" = performance ]; then
+          threads=1
+          perf=false
+        fi
+        # Same -Dtest.exclude list as Tomcat's own upstream smoke CI: both
+        # suites compare a hard-coded list against the running JDK's
+        # charsets / java.lang classes, so they fail on JDKs newer than the
+        # list was written for, independent of the code under test.
+        excl='org/apache/tomcat/util/buf/TestCharsetCache.java,jakarta/el/TestImportHandlerStandardPackages.java'
+        echo "Running test.name=$names threads=$threads excludePerformance=$perf test.exclude=$excl"
+        ant -noinput test-nio test-nio2 \
+          -Dtest.threads=$threads -Dtest.verbose=false \
+          -Dtest.excludePerformance=$perf \
+          -Dtest.exclude="$excl" \
+          -Dtest.apr.loc="$RUNNER_TEMP/tcnative/lib" \
+          -Dtest.openssl.path=/usr/bin/openssl \
+          -Dtest.name="$names" \
+          test-status
+    - name: Test summary
+      if: ${{ !cancelled() && (inputs.test-filter == '' || matrix.leg == 'catalina') }}
+      run: bash .github/seal-test-summary.sh output/build/logs
+      env:
+        SEAL_TEST_SHARD: ${{ matrix.leg }}
+    - name: Upload logs
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: full-tests-${{ matrix.leg }}-logs
+        path: |
+          hs_err_*.log
+          output/build/logs/TEST*.txt
+        retention-days: 7
