@@ -274,7 +274,7 @@ public class TestErrorReportValve extends TomcatBaseTest {
         Tomcat tomcat = getTomcatInstance();
 
         // No file system docBase required
-        getProgrammaticRootContext();
+        tomcat.addContext("", null);
 
         tomcat.start();
 
@@ -313,7 +313,7 @@ public class TestErrorReportValve extends TomcatBaseTest {
         Tomcat tomcat = getTomcatInstance();
 
         // No file system docBase required
-        getProgrammaticRootContext();
+        tomcat.addContext("", null);
 
         tomcat.start();
 
