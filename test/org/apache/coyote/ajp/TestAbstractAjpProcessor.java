@@ -730,7 +730,7 @@ public class TestAbstractAjpProcessor extends TomcatBaseTest {
         }
 
         // No file system docBase required
-        Context ctx = getProgrammaticRootContext();
+        Context ctx = getTomcatInstance().addContext("", null);
 
         Tomcat.addServlet(ctx, "helloWorld", new HelloWorldServlet());
         ctx.addServletMappingDecoded("/", "helloWorld");

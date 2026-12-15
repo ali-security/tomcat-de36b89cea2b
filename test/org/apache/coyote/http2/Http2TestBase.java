@@ -626,7 +626,7 @@ public abstract class Http2TestBase extends TomcatBaseTest {
         Tomcat tomcat = getTomcatInstance();
         Connector connector = tomcat.getConnector();
         Assert.assertTrue(connector.setProperty("useAsyncIO", Boolean.toString(useAsyncIO)));
-        http2Protocol = new UpgradableHttp2Protocol();
+        http2Protocol = createHttp2Protocol();
         // Short timeouts for now. May need to increase these for CI systems.
         http2Protocol.setReadTimeout(readTimeout);
         http2Protocol.setWriteTimeout(writeTimeout);
@@ -642,7 +642,11 @@ public abstract class Http2TestBase extends TomcatBaseTest {
         }
     }
 
-    private static class UpgradableHttp2Protocol extends Http2Protocol {
+    protected Http2Protocol createHttp2Protocol() {
+        return new UpgradableHttp2Protocol();
+    }
+
+    protected static class UpgradableHttp2Protocol extends Http2Protocol {
         @Override
         public String getHttpUpgradeName(boolean isSSLEnabled) {
             return "h2c";
@@ -668,12 +672,20 @@ public abstract class Http2TestBase extends TomcatBaseTest {
     }
 
 
+    // Should the test client automatically acknowledge SETTINGS frames received from the server
+    private boolean autoAckSettings = true;
+
     protected void openClientConnection() throws IOException {
         openClientConnection(false);
     }
 
     protected void openClientConnection(boolean tls) throws IOException {
         openClientConnection(tls, null);
+    }
+
+    protected void openClientConnection(boolean tls, boolean autoAckSettings) throws IOException {
+        openClientConnection(tls, null);
+        this.autoAckSettings = autoAckSettings;
     }
 
     protected void openClientConnection(boolean tls, String sniHostName) throws IOException {
@@ -1219,7 +1231,9 @@ public abstract class Http2TestBase extends TomcatBaseTest {
                 trace.append("0-Settings-Ack\n");
             } else {
                 trace.append("0-Settings-End\n");
-                sendSettings(0, true);
+                if (autoAckSettings) {
+                    sendSettings(0, true);
+                }
             }
         }
 

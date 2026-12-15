@@ -42,7 +42,7 @@ public class TestAjpProcessor extends AjpBaseTest {
         Tomcat tomcat = getTomcatInstance();
 
         // No file system docBase required
-        Context ctx = getProgrammaticRootContext();
+        Context ctx = getTomcatInstance().addContext("", null);
 
         RecordingServlet servlet = new RecordingServlet();
         Tomcat.addServlet(ctx, "recording", servlet);
